@@ -33,6 +33,69 @@ Alles ist so geschrieben, dass du die Konzepte direkt verstehen und nachbauen ka
 
 **Merksatz:** Für die meisten Beispiele reicht eine einzige externe LED an GPIO 2 über einen 75-Ω-Widerstand nach Masse. So funktionieren die Programme auf fast allen RP2040-Boards, unabhängig davon, ob und wie die Onboard-LED angeschlossen ist.
 
+### FreeRTOS einbinden (empfohlener Weg)
+
+Du musst FreeRTOS **nicht** forken. Der saubere und übliche Weg ist ein **Git-Submodul**.
+
+1. Erstelle dein Projekt und wechsle in den Ordner.
+2. Binde den FreeRTOS-Kernel als Submodul ein:
+
+```bash
+git submodule add https://github.com/FreeRTOS/FreeRTOS-Kernel.git lib/FreeRTOS-Kernel
+cd lib/FreeRTOS-Kernel
+git checkout V11.2.0          # oder eine neuere Version
+cd ../..
+```
+
+3. Optional: Community-Port für RP2040 (wird meist über den Kernel-Port mitgeliefert). Ab Kernel 11.x ist der RP2040-Port bereits im Haupt-Repo enthalten.
+
+**Projektstruktur:**
+
+```
+mein-projekt/
+├── CMakeLists.txt
+├── src/
+│   └── main.cpp
+├── port/
+│   └── FreeRTOSConfig.h
+└── lib/
+    └── FreeRTOS-Kernel/     # Submodul
+```
+
+**Minimales CMakeLists.txt:**
+
+```cmake
+cmake_minimum_required(VERSION 3.13)
+include($ENV{PICO_SDK_PATH}/external/pico_sdk_import.cmake)
+
+project(mein_freertos_projekt C CXX ASM)
+pico_sdk_init()
+
+# FreeRTOS Kernel einbinden
+set(FREERTOS_KERNEL_PATH ${CMAKE_CURRENT_LIST_DIR}/lib/FreeRTOS-Kernel)
+include(${FREERTOS_KERNEL_PATH}/portable/ThirdParty/GCC/RP2040/FreeRTOS_Kernel_import.cmake)
+
+add_executable(mein_projekt
+    src/main.cpp
+)
+
+target_link_libraries(mein_projekt
+    pico_stdlib
+    FreeRTOS-Kernel
+    FreeRTOS-Kernel-Heap4
+)
+
+target_include_directories(mein_projekt PRIVATE
+    ${CMAKE_CURRENT_LIST_DIR}/port
+)
+
+pico_add_extra_outputs(mein_projekt)
+```
+
+**Wichtig:** Du brauchst eine `port/FreeRTOSConfig.h`. Eine gute Startvorlage findest du im FreeRTOS-Repo unter `portable/ThirdParty/GCC/RP2040/` oder in vielen Beispielprojekten. Die wichtigsten Einstellungen sind Heap-Größe, Tick-Rate und `configUSE_PREEMPTION`.
+
+**Merksatz:** Submodul ist der empfohlene Weg. Forken ist nur nötig, wenn du den Kernel selbst verändern willst. Nach dem Hinzufügen des Submoduls immer `git submodule update --init --recursive` ausführen, wenn du das Projekt frisch klonst.
+
 ### Code auf den Pico bringen
 
 Es gibt zwei Wege:
@@ -44,20 +107,6 @@ Es gibt zwei Wege:
    Über die drei SWD-Pins und einen Debugger (z. B. zweiter Pico oder Raspberry Pi) kannst du komfortabel flashen, debuggen und Register lesen. Ideal für die Entwicklung.
 
 **Merksatz:** Beide Methoden funktionieren. SWD ist bei häufigem Entwickeln deutlich angenehmer und ermöglicht echten Debugger-Einsatz mit GDB.
-
-### Projektstruktur (empfohlen)
-
-```
-mein-projekt/
-├── CMakeLists.txt          # Haupt-Build-Datei
-├── src/
-│   └── main.cpp
-├── port/                   # FreeRTOS-Konfiguration
-│   └── FreeRTOSConfig.h
-└── lib/                    # FreeRTOS-Kernel (als Submodul)
-```
-
-Der FreeRTOS-Kernel wird am besten einmal als Git-Submodul eingebunden und von allen Projekten gemeinsam genutzt. So vermeidest du mehrere Kopien und Versionskonflikte.
 
 **Merksatz:** Lösche bei Build-Problemen immer den `build/`-Ordner und starte CMake neu. Viele scheinbar mysteriöse Fehler verschwinden dadurch.
 
@@ -94,6 +143,10 @@ Ein Task ist eine C-Funktion, die vom Scheduler immer wieder aufgerufen wird. Je
 ### Einfaches Beispiel: LED blinken
 
 ```cpp
+#include "pico/stdlib.h"
+#include "FreeRTOS.h"
+#include "task.h"
+
 void blinkTask(void *params) {
     gpio_init(2);
     gpio_set_dir(2, GPIO_OUT);
@@ -121,6 +174,10 @@ int main() {
 Viele Entwickler kapseln Tasks in Klassen. Eine statische Funktion startet den Task und ruft eine Member-Funktion `run()` auf dem Objekt auf. So kannst du Zustand und Verhalten sauber kapseln.
 
 ```cpp
+#include "pico/stdlib.h"
+#include "FreeRTOS.h"
+#include "task.h"
+
 class BlinkAgent {
 public:
     BlinkAgent(uint pin) : pin_(pin) {}
@@ -175,6 +232,9 @@ Eine Semaphore ist ein Token, das nur eine begrenzte Anzahl von Tasks gleichzeit
 Typischer Einsatz: Gemeinsame Ressource (z. B. eine LED, ein UART, ein Sensor) schützen.
 
 ```cpp
+#include "FreeRTOS.h"
+#include "semphr.h"
+
 SemaphoreHandle_t sem = xSemaphoreCreateBinary();
 xSemaphoreGive(sem);  // am Anfang einmal geben, sonst kann niemand nehmen
 
@@ -212,6 +272,9 @@ Ein Mutex ist eine spezielle Semaphore mit Prioritätsvererbung. Wenn ein niedri
 Eine Queue ist eine FIFO-Liste fester Größe. Ein Task schiebt Arbeit hinein, ein anderer holt sie ab. Die Daten werden kopiert – der Sender muss sich nicht um die Lebensdauer der Daten kümmern.
 
 ```cpp
+#include "FreeRTOS.h"
+#include "queue.h"
+
 QueueHandle_t queue = xQueueCreate(10, sizeof(uint8_t));
 
 // Senden (nicht blockierend)
@@ -244,6 +307,9 @@ Message Buffers funktionieren ähnlich wie Queues, erlauben aber Nachrichten unt
 - Protokolldaten mit variabler Länge
 
 ```cpp
+#include "FreeRTOS.h"
+#include "message_buffer.h"
+
 MessageBufferHandle_t buf = xMessageBufferCreate(256);
 
 const char *json = "{\"count\":7}";
@@ -275,6 +341,9 @@ In `FreeRTOSConfig.h`:
 Tasks können an einen bestimmten Kern gebunden werden (Affinity):
 
 ```cpp
+#include "FreeRTOS.h"
+#include "task.h"
+
 UBaseType_t core0 = 1 << 0;   // nur Core 0
 UBaseType_t core1 = 1 << 1;   // nur Core 1
 vTaskCoreAffinitySet(handle, core0);
